@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>AI Streaming Chat</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0d0f14; --surface: #161920; --surface2: #1e2230;
+      --border: #2a2f42; --accent: #6c8cff; --accent2: #a78bfa;
+      --user-bg: #1e2a4a; --ai-bg: #181c28; --text: #e8eaf2;
+      --muted: #7a7f96; --danger: #ff5f6d; --green: #4ade80; --radius: 16px;
+    }
+    html, body { height: 100%; background: var(--bg); color: var(--text); font-family: 'Inter', sans-serif; font-size: 15px; line-height: 1.6; }
+    .app { display: flex; flex-direction: column; height: 100vh; max-width: 820px; margin: 0 auto; }
+
+    /* Header */
+    header { display: flex; align-items: center; gap: 12px; padding: 18px 24px; border-bottom: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
+    .logo { width: 36px; height: 36px; background: linear-gradient(135deg, var(--accent), var(--accent2)); border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; flex-shrink: 0; }
+    header h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.3px; }
+    header p { font-size: 12px; color: var(--muted); }
+    .status-dot { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: pulse 2s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+    /* Conv chips */
+    #conv-list { display: flex; gap: 8px; padding: 10px 20px; overflow-x: auto; border-bottom: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
+    #conv-list::-webkit-scrollbar { height: 3px; }
+    #conv-list::-webkit-scrollbar-thumb { background: var(--border); }
+    .conv-chip { flex-shrink: 0; padding: 5px 12px; border-radius: 20px; background: var(--surface2); border: 1px solid var(--border); font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; transition: border-color 0.15s, color 0.15s; }
+    .conv-chip:hover, .conv-chip.active { border-color: var(--accent); color: var(--text); }
+    .conv-chip.new-btn { border-style: dashed; color: var(--accent); }
+
+    /* Chat */
+    #chat { flex: 1; overflow-y: auto; padding: 24px 20px; display: flex; flex-direction: column; gap: 16px; scroll-behavior: smooth; min-height: 0; }
+    #chat::-webkit-scrollbar { width: 4px; }
+    #chat::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+    /* Empty state */
+    .empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--muted); text-align: center; padding: 40px; }
+    .empty .icon { font-size: 40px; }
+    .empty h2 { font-size: 18px; color: var(--text); font-weight: 600; }
+    .empty p { font-size: 13px; max-width: 300px; }
+
+    /* Messages */
+    .message { display: flex; gap: 10px; animation: fadeUp 0.25s ease; align-items: flex-start; }
+    @keyframes fadeUp { from{opacity:0;transform:translateY(8px)} to{opacity:1;transform:translateY(0)} }
+    .message.user { flex-direction: row-reverse; }
+    .avatar { width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 15px; flex-shrink: 0; margin-top: 2px; }
+    .user .avatar { background: var(--user-bg); border: 1px solid var(--accent); }
+    .ai .avatar { background: linear-gradient(135deg, var(--accent), var(--accent2)); }
+
+    /* ── FIX: bubble must NOT be flex or block that breaks text ── */
+    .msg-body { display: flex; flex-direction: column; max-width: 72%; }
+    .message.user .msg-body { align-items: flex-end; }
+
+    .bubble {
+      padding: 12px 16px;
+      border-radius: var(--radius);
+      font-size: 14.5px;
+      line-height: 1.65;
+      word-break: break-word;
+      white-space: pre-wrap;        /* ← FIX: preserve spaces, wrap normally */
+      display: inline-block;        /* ← FIX: shrink to content width */
+      max-width: 100%;
+    }
+    .user .bubble { background: var(--user-bg); border: 1px solid #2a3a6a; border-bottom-right-radius: 4px; color: #c5d4ff; }
+    .ai  .bubble { background: var(--ai-bg);   border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+
+    /* Cursor */
+    .cursor { display: inline-block; width: 2px; height: 15px; background: var(--accent); margin-left: 2px; vertical-align: middle; border-radius: 1px; animation: blink 0.7s infinite; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+
+    /* Meta + metrics — always INSIDE msg-body, BELOW bubble */
+    .meta { font-size: 11px; color: var(--muted); margin-top: 4px; padding: 0 2px; }
+    .metrics { display: inline-flex; gap: 10px; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; font-size: 11px; color: var(--muted); margin-top: 4px; font-family: 'JetBrains Mono', monospace; }
+    .metrics span { color: var(--accent2); }
+
+    /* Input */
+    .input-area { padding: 16px 20px 20px; border-top: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
+    .input-row { display: flex; gap: 10px; align-items: flex-end; background: var(--surface2); border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; transition: border-color 0.2s; }
+    .input-row:focus-within { border-color: var(--accent); }
+    textarea { flex: 1; background: transparent; border: none; outline: none; color: var(--text); font-family: 'Inter', sans-serif; font-size: 14.5px; resize: none; max-height: 140px; line-height: 1.5; }
+    textarea::placeholder { color: var(--muted); }
+    .btn-send, .btn-stop { width: 38px; height: 38px; border-radius: 10px; border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 17px; flex-shrink: 0; transition: transform 0.15s, opacity 0.15s; }
+    .btn-send { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; }
+    .btn-send:hover { transform: scale(1.07); }
+    .btn-send:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+    .btn-stop { background: var(--danger); color: #fff; display: none; }
+    .btn-stop:hover { transform: scale(1.07); }
+    .btn-stop.visible { display: flex; }
+    .hint { font-size: 11px; color: var(--muted); text-align: center; margin-top: 8px; }
+  </style>
+</head>
+<body>
+<div class="app">
+
+  <header>
+    <div class="logo">✦</div>
+    <div>
+      <h1>AI Streaming Chat</h1>
+      <p>Server-Sent Events · Real-time</p>
+    </div>
+    <div class="status-dot"><div class="dot"></div>Live</div>
+  </header>
+
+  <div id="conv-list">
+    <div class="conv-chip new-btn" onclick="newConversation()">＋ New chat</div>
+  </div>
+
+  <div id="chat">
+    <div class="empty" id="empty-state">
+      <div class="icon">💬</div>
+      <h2>Start a conversation</h2>
+      <p>Type a message below — responses stream token by token in real time.</p>
+    </div>
+  </div>
+
+  <div class="input-area">
+    <div class="input-row">
+      <textarea id="msg-input" rows="1" placeholder="Message the AI…"
+        onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
+      <button class="btn-stop" id="btn-stop" onclick="stopGeneration()">⏹</button>
+      <button class="btn-send" id="btn-send" onclick="sendMessage()">➤</button>
+    </div>
+    <div class="hint">Enter to send · Shift+Enter for new line</div>
+  </div>
+
+</div>
+<script>
+  const BASE = "http://localhost:5000";
+  let currentConvId = null;
+  let currentSSE    = null;
+  let isStreaming   = false;
+  let stopped       = false;
+  let conversations = [];
+  let bubbleCounter = 0;
+
+  function $(id) { return document.getElementById(id); }
+
+  function autoResize(el) {
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 140) + "px";
+  }
+
+  function handleKey(e) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  }
+
+  function scrollBottom() {
+    const c = $("chat"); c.scrollTop = c.scrollHeight;
+  }
+
+  function formatTime() {
+    return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  // safely escape HTML — but we render as textContent where possible
+  function escHtml(s) {
+    return String(s)
+      .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  }
+
+  /* ── Chips ── */
+  function renderChips() {
+    const list = $("conv-list");
+    list.innerHTML = `<div class="conv-chip new-btn" onclick="newConversation()">＋ New chat</div>`;
+    conversations.forEach(c => {
+      const chip = document.createElement("div");
+      chip.className = "conv-chip" + (c.id === currentConvId ? " active" : "");
+      chip.textContent = c.label;
+      chip.onclick = () => loadConversation(c.id);
+      list.appendChild(chip);
+    });
+  }
+
+  function newConversation() {
+    if (isStreaming) return;
+    currentConvId = null;
+    $("chat").innerHTML = `<div class="empty" id="empty-state">
+      <div class="icon">💬</div>
+      <h2>Start a conversation</h2>
+      <p>Type a message below — responses stream token by token in real time.</p>
+    </div>`;
+    renderChips();
+    $("msg-input").focus();
+  }
+
+  async function loadConversation(id) {
+    if (isStreaming) return;
+    currentConvId = id;
+    renderChips();
+    try {
+      const res  = await fetch(`${BASE}/chat/${id}`);
+      const data = await res.json();
+      $("chat").innerHTML = "";
+      (data.messages || []).forEach(m => appendBubble(m.role === "user" ? "user" : "ai", m.content));
+      scrollBottom();
+    } catch(e) { appendBubble("ai", "⚠️ Could not load conversation history."); }
+  }
+
+  /* ── Create bubble — returns {bubbleEl, metaEl} ── */
+  function appendBubble(role, text = "") {
+    const empty = $("empty-state");
+    if (empty) empty.remove();
+
+    const n      = ++bubbleCounter;
+    const bId    = "b-" + n;
+    const mId    = "m-" + n;
+    const emoji  = role === "user" ? "🧑" : "✦";
+
+    const wrap = document.createElement("div");
+    wrap.className = `message ${role}`;
+
+    // ── KEY FIX: use textContent for user text, not innerHTML ──
+    const bubbleDiv = document.createElement("div");
+    bubbleDiv.className = "bubble";
+    bubbleDiv.id = bId;
+    bubbleDiv.textContent = text;   // ← no vertical letter bug
+
+    const metaDiv = document.createElement("div");
+    metaDiv.className = "meta";
+    metaDiv.id = mId;
+    metaDiv.textContent = formatTime();
+
+    const msgBody = document.createElement("div");
+    msgBody.className = "msg-body";
+    msgBody.appendChild(bubbleDiv);
+    msgBody.appendChild(metaDiv);
+
+    const avatarDiv = document.createElement("div");
+    avatarDiv.className = "avatar";
+    avatarDiv.textContent = emoji;
+
+    wrap.appendChild(avatarDiv);
+    wrap.appendChild(msgBody);
+
+    $("chat").appendChild(wrap);
+    scrollBottom();
+    return { bubbleEl: $(bId), metaEl: $(mId) };
+  }
+
+  /* ── Send ── */
+  async function sendMessage() {
+    if (isStreaming) return;
+    const input = $("msg-input");
+    const text  = input.value.trim();
+    if (!text) return;
+
+    input.value = "";
+    input.style.height = "auto";
+    $("btn-send").disabled = true;
+
+    appendBubble("user", text);
+
+    let convId;
+    try {
+      const res  = await fetch(`${BASE}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: text })
+      });
+      const data = await res.json();
+      convId = data.conversationId;
+      currentConvId = convId;
+      if (!conversations.find(c => c.id === convId)) {
+        conversations.push({ id: convId, label: text.slice(0, 22) + (text.length > 22 ? "…" : "") });
+        renderChips();
+      }
+    } catch(e) {
+      appendBubble("ai", "⚠️ Could not reach server. Is it running on port 5000?");
+      $("btn-send").disabled = false;
+      return;
+    }
+
+    startStream(convId);
+  }
+
+  /* ── Stream ── */
+  function startStream(convId) {
+    stopped    = false;
+    isStreaming = true;
+    $("btn-stop").classList.add("visible");
+    $("btn-send").disabled = true;
+
+    const empty = $("empty-state");
+    if (empty) empty.remove();
+
+    // Create AI bubble manually (same safe approach)
+    const n      = ++bubbleCounter;
+    const bId    = "b-" + n;
+    const mId    = "m-" + n;
+
+    const wrap = document.createElement("div");
+    wrap.className = "message ai";
+
+    const bubbleDiv = document.createElement("div");
+    bubbleDiv.className = "bubble";
+    bubbleDiv.id = bId;
+
+    const cursor = document.createElement("span");
+    cursor.className = "cursor";
+    bubbleDiv.appendChild(cursor);
+
+    const metaDiv = document.createElement("div");
+    metaDiv.className = "meta";
+    metaDiv.id = mId;
+    metaDiv.textContent = formatTime();
+
+    const msgBody = document.createElement("div");
+    msgBody.className = "msg-body";
+    msgBody.appendChild(bubbleDiv);
+    msgBody.appendChild(metaDiv);
+
+    const avatarDiv = document.createElement("div");
+    avatarDiv.className = "avatar";
+    avatarDiv.textContent = "✦";
+
+    wrap.appendChild(avatarDiv);
+    wrap.appendChild(msgBody);
+    $("chat").appendChild(wrap);
+    scrollBottom();
+
+    const bubble = $(bId);
+    const meta   = $(mId);
+
+    let fullText   = "";
+    let wordCount  = 0;
+    let streamDone = false;
+    const startTime = Date.now();
+
+    const es = new EventSource(`${BASE}/chat/${convId}/stream`);
+    currentSSE = es;
+
+    es.onmessage = (e) => {
+      if (stopped) { es.close(); return; }
+      const word = e.data;
+      fullText += (wordCount > 0 ? " " : "") + word;
+      wordCount++;
+
+      // Use textContent + cursor node (no innerHTML = no vertical text bug)
+      bubble.textContent = fullText;
+      const cur = document.createElement("span");
+      cur.className = "cursor";
+      bubble.appendChild(cur);
+      scrollBottom();
+    };
+
+    es.addEventListener("end", () => {
+      streamDone = true;
+      es.close();
+      currentSSE  = null;
+      isStreaming  = false;
+
+      const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+
+      // Final text — no cursor
+      bubble.textContent = fullText;
+
+      // Metrics below bubble, inside msg-body (not floating!)
+      const metricsDiv = document.createElement("div");
+      metricsDiv.className = "metrics";
+      metricsDiv.innerHTML = `tokens <span>${wordCount}</span> · latency <span>${elapsed}s</span>`;
+
+      // Insert metrics between bubble and meta
+      msgBody.insertBefore(metricsDiv, metaDiv);
+
+      $("btn-stop").classList.remove("visible");
+      $("btn-send").disabled = false;
+      $("msg-input").focus();
+      scrollBottom();
+    });
+
+    es.onerror = () => {
+      if (streamDone) return;
+      es.close();
+      currentSSE  = null;
+      isStreaming  = false;
+      bubble.textContent = fullText || "⚠️ Stream error. Check your server.";
+      $("btn-stop").classList.remove("visible");
+      $("btn-send").disabled = false;
+      scrollBottom();
+    };
+  }
+
+  /* ── Stop ── */
+  function stopGeneration() {
+    stopped    = true;
+    isStreaming = false;
+    if (currentSSE) { currentSSE.close(); currentSSE = null; }
+
+    // Find last AI bubble and remove cursor
+    const bubbles = document.querySelectorAll(".ai .bubble");
+    const last = bubbles[bubbles.length - 1];
+    if (last) {
+      const text = last.textContent.trim();
+      last.textContent = text;
+      const tag = document.createElement("span");
+      tag.style.cssText = "font-size:11px;color:var(--muted);margin-left:4px";
+      tag.textContent = "[stopped]";
+      last.appendChild(tag);
+    }
+
+    $("btn-stop").classList.remove("visible");
+    $("btn-send").disabled = false;
+    $("msg-input").focus();
+  }
+
+  $("msg-input").focus();
+</script>
+</body>
+</html>
