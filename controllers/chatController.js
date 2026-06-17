@@ -2,6 +2,65 @@ const Conversation = require("../models/Conversation");
 
 console.log("CHAT CONTROLLER LOADED");
 
+// Groq models to try, in order. Groq's free tier is far more reliable
+// than OpenRouter's shared free pool, so this should rarely need fallback.
+const FREE_MODELS = [
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+];
+
+// Calls Groq with a given model. Returns the fetch response.
+async function callOpenRouter(model, chatHistory) {
+  return fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${process.env.GROQ_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model,
+      stream: true,
+      messages: chatHistory,
+    }),
+  });
+}
+
+// Tries each model in FREE_MODELS in order. If a model is rate-limited (429),
+// it waits the suggested retry time (or a short default) and retries that
+// same model once before moving to the next model in the list.
+async function getStreamingResponse(chatHistory) {
+  for (const model of FREE_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await callOpenRouter(model, chatHistory);
+
+      if (response.ok) {
+        return { response, model };
+      }
+
+      const errText = await response.text();
+      console.error(`OpenRouter error (model: ${model}, attempt: ${attempt + 1}):`, errText);
+
+      if (response.status === 429 && attempt === 0) {
+        // Try to read the suggested wait time from the error body, default to 5s
+        let waitMs = 5000;
+        try {
+          const parsed = JSON.parse(errText);
+          const retrySec = parsed?.error?.metadata?.retry_after_seconds;
+          if (retrySec) waitMs = Math.ceil(retrySec) * 1000;
+        } catch (e) { /* use default */ }
+
+        console.log(`Rate limited on ${model}, waiting ${waitMs}ms before retry...`);
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+        continue; // retry same model once
+      }
+
+      // For 404 or a second failure, break out and try the next model
+      break;
+    }
+  }
+  return { response: null, model: null };
+}
+
 // Create conversation
 exports.createChat = async (req, res) => {
   try {
@@ -27,29 +86,24 @@ exports.streamResponse = async (req, res) => {
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
 
-    const userMessages = conversation.messages.filter(m => m.role === "user");
-    const lastMessage = userMessages[userMessages.length - 1].content;
+    // IMPORTANT: send the FULL conversation history, not just the last message.
+    // This is what gives the AI "memory" of earlier messages in the chat.
+    const chatHistory = conversation.messages.map(m => ({
+      role: m.role,
+      content: m.content,
+    }));
 
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: "openrouter/free",
-        stream: true,
-        messages: [{ role: "user", content: lastMessage }],
-      }),
-    });
+    const { response, model } = await getStreamingResponse(chatHistory);
 
-    if (!response.ok) {
-      const err = await response.text();
-      console.error("OpenRouter Error:", err);
+    if (!response) {
+      console.error("All free models failed or were rate-limited.");
+      res.write(`data: Sorry, the AI service is busy right now. Please try again in a moment.\n\n`);
       res.write(`event: end\ndata: done\n\n`);
       res.end();
       return;
     }
+
+    console.log(`Using model: ${model}`);
 
     let fullText = "";
     let stopped = false;
